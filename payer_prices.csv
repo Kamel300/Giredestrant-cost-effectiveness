@@ -1,0 +1,15 @@
+Drug,Unit,Payer source,Reported units,Medicaid USD,USD per unit,Suppressed cells,Included cells
+everolimus,10 mg/1,Medicaid Combined,36541.0,1563016.56,42.77432363646315,9,15
+everolimus,10 mg/1,Medicaid FFSU,13529.0,364223.78,26.921707443270016,5,7
+everolimus,10 mg/1,Medicaid MCOU,23012.0,1198792.78,52.094245610985574,4,8
+exemestane,25 mg/1,Medicaid Combined,786462.0,751055.66,0.9549802279067521,0,36
+exemestane,25 mg/1,Medicaid FFSU,403065.0,326079.98,0.8090009799908203,0,18
+exemestane,25 mg/1,Medicaid MCOU,383397.0,424975.68,1.108448109922613,0,18
+tamoxifen,20 mg/1,Medicaid Combined,1917518.5,905061.87,0.4719964214165339,1,30
+tamoxifen,20 mg/1,Medicaid FFSU,888928.5,428215.37,0.48172082456575527,0,15
+tamoxifen,20 mg/1,Medicaid MCOU,1028590.0,476846.5,0.46359239347067344,1,15
+dexamethasone,.5 mg/5mL,Medicaid Combined,2234272.069,192309.96,0.08607275840228032,0,8
+dexamethasone,.5 mg/5mL,Medicaid FFSU,597543.814,75460.84,0.12628503254825763,0,4
+dexamethasone,.5 mg/5mL,Medicaid MCOU,1636728.2550000001,116849.12,0.07139188783662807,0,4
+fulvestrant,500 mg,Medicare J9395 x 20,,,100.42
+goserelin,3.6 mg,Montana Medicaid J9202,,,777.5
