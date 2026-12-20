@@ -55,7 +55,7 @@ dir.create(result_dir, recursive = TRUE, showWarnings = FALSE)
 
 config <- list(
   population = "ESR1m",
-  horizon = 40, # Years; residual survival is reported.
+  horizon = 60, # Lifetime from age 60 to 120. Check residual survival in both arms.
   cycle = 1 / 12, # Monthly trapezoidal integration.
   discount_cost = 0.03,
   discount_qaly = 0.03,
@@ -66,7 +66,7 @@ config <- list(
   price_year = 2026,
   mouthwash_days = 56, # Eight-week prophylaxis; stop earlier with treatment.
   ae_duration_scenario = "reference",
-  psa_n = 5000,
+  psa_n = 10000,
   bootstrap_n = 1000,
   psa_workers = 6, # Set to 1 for sequential execution.
   seed = 20261005,
@@ -512,7 +512,29 @@ mortality <- tibble::tribble(
   96.0, 0.234549, 0.274988,
   97.0, 0.256081, 0.297481,
   98.0, 0.278317, 0.32031,
-  99.0, 0.301068, 0.343262
+  99.0, 0.301068, 0.343262,
+  # Ages 100-119: US Social Security Administration, 2023 period table (2026 Trustees Report).
+  # https://www.ssa.gov/oact/STATS/table4c6.html
+  100, 0.329680, 0.366568,
+  101, 0.353333, 0.384960,
+  102, 0.377300, 0.404252,
+  103, 0.401416, 0.424488,
+  104, 0.425501, 0.445712,
+  105, 0.451031, 0.467998,
+  106, 0.478092, 0.491398,
+  107, 0.506778, 0.515968,
+  108, 0.537185, 0.541766,
+  109, 0.568854, 0.568854,
+  110, 0.597297, 0.597297,
+  111, 0.627162, 0.627162,
+  112, 0.658520, 0.658520,
+  113, 0.691446, 0.691446,
+  114, 0.726018, 0.726018,
+  115, 0.762319, 0.762319,
+  116, 0.800435, 0.800435,
+  117, 0.840457, 0.840457,
+  118, 0.882480, 0.882480,
+  119, 0.926604, 0.926604
 )
 # Explicit uncertainty overrides. Bounds are not automatically confidence limits.
 cost_interval_basis <- paste(
@@ -715,7 +737,7 @@ reconstruct_survival <- function(cfg) {
   projected <- imap_dfr(bank, function(fit, key) {
     family <- sub(".*_", "", key)
     pieces <- strsplit(key, "_")[[1]]
-    tt <- seq(0, 40, length.out = 481)
+    tt <- seq(0, cfg$horizon, by = cfg$cycle)
     tibble(
       time = tt, survival = curve_survival(tt, list(fit = fit, family = family, theta = fit$res.t[, "est"])),
       population = pieces[1], arm = pieces[2], endpoint = pieces[3], family
@@ -731,7 +753,7 @@ reconstruct_survival <- function(cfg) {
       coord_cartesian(xlim = c(0, 10), ylim = c(0, 1)) +
       labs(
         x = "Years", y = "Survival", title = paste(pop, "candidate extrapolations"),
-        subtitle = "Unconstrained candidates; inspect full 40-year CSV before selection"
+        subtitle = "Unconstrained candidates; inspect full lifetime CSV before selection"
       ) +
       publication_theme()
     save_plot(g, result_dir, paste0(pop, "_candidates"), 9, 6)
@@ -964,7 +986,13 @@ ordered_fit <- function(pair, samples, horizon, bootstrap = FALSE) {
       fit <- nloptr::slsqp(unlist(lapply(pair, function(m) unname(m$fit$res.t[, "est"]))),
         fn = loss, hin = constraints, deprecatedBehavior = FALSE,
         control = list(xtol_rel = 1e-8, maxeval = 1000))
-      if (!fit$convergence %in% 1:4) stop("Restart status ", fit$convergence)
+      if (!fit$convergence %in% 1:4) {
+        # A difficult resample may exhaust the first evaluation budget.
+        # Retry the same sample under the same constraints, never replace it.
+        fit <- nloptr::cobyla(start, fn = loss, hin = constraints,
+          deprecatedBehavior = FALSE, control = list(xtol_rel = 1e-7, maxeval = 50000))
+        if (!fit$convergence %in% 1:4) stop("Restart status ", fit$convergence)
+      }
     }
     x <- fit$par
   }
@@ -1384,7 +1412,7 @@ analyse_psa <- function(psa, cfg) {
       mcse = apply(wins, 2, sd) / sqrt(nrow(wins))
     )
   })
-  checkpoints <- unique(c(100, 500, 1000, 2000, nrow(cost)))
+  checkpoints <- unique(c(100, 500, 1000, 2000, 5000, 7500, nrow(cost)))
   checkpoints <- checkpoints[checkpoints <= nrow(cost)]
   convergence <- map_dfr(checkpoints, function(n) {
     tibble(
@@ -1485,6 +1513,8 @@ economic_proxy_scenarios <- function(p) {
 run_scenarios <- function(p, models, inputs, cfg, bank = NULL) {
   settings <- list(
     "20-year horizon" = list(horizon = 20), "30-year horizon" = list(horizon = 30),
+    "40-year horizon" = list(horizon = 40), "50-year horizon" = list(horizon = 50),
+    "52 intervals per year" = list(cycle = 1/52),
     "No discounting" = list(discount_cost = 0, discount_qaly = 0), "5% discounting" = list(discount_cost = .05, discount_qaly = .05),
     "Common OS" = list(os_scenario = "equal_os"), "Equal OS hazard after 3 years" = list(os_scenario = "equal_hazard_3y"),
     "Observed component exposure (requires data)" = list(exposure = "observed"), "Half-cycle integration" = list(cycle = cfg$cycle / 2)
@@ -1964,6 +1994,18 @@ pricing_evidence <- function(base, psa, models, p, inputs, cfg, curves) {
   dq <- x$qaly - y$qaly
   dc <- (x$cost - x$cost_gire) - (y$cost - y$cost_gire)
   packs <- x$discounted_gire_days / 28
+  # Monitor the actual price decision across nested draws at the primary threshold.
+  stability <- map_dfr(c(1000, 2500, 5000, 7500, cfg$psa_n), function(n) {
+    k <- seq_len(n)
+    budget <- cfg$wtp * dq[k] - dc[k]
+    cutoff <- budget / packs[k]
+    target <- floor(sort(cutoff, decreasing = TRUE)[ceiling(.8 * n)])
+    tibble(draws = n, median = median(cutoff), low = quantile(cutoff, .025),
+           high = quantile(cutoff, .975), expected = mean(budget) / mean(packs[k]),
+           price80 = target, probability = mean(cutoff >= target),
+           mcse_expected = sd(budget - expected * packs[k]) / (sqrt(n) * mean(packs[k])))
+  })
+  write_csv(stability, file.path(table_dir, "simulation_check.csv"))
   reference <- price_thresholds(base, cfg)
   prices <- map_dfr(reference$wtp, function(w) {
     available <- w * dq - dc
@@ -2049,7 +2091,7 @@ pricing_evidence <- function(base, psa, models, p, inputs, cfg, curves) {
   external <- mutate(external, fitted_soc_pfs = median_months(soc$pf),
                      fitted_soc_os = median_months(soc$os))
   write_csv(external, file.path(table_dir, "external_medians.csv"))
-  landmarks <- map_dfr(c(2, 3, 5, 10, 20, 40), function(year) {
+  landmarks <- map_dfr(c(2, 3, 5, 10, 20, 40, 50, 60), function(year) {
     sub <- filter(curves, time <= year)
     arms <- sub |> group_by(arm) |> summarise(ly = trapz(time, os), os = last(os))
     tibble(year, gire_os = arms$os[1], soc_os = arms$os[2],
@@ -2083,6 +2125,22 @@ compare_pairs(models, bank, records, config, parameters, inputs)
 draws <- bootstrap_pairs(selection, records, config)
 saveRDS(draws, file.path(result_dir, "bootstrap_banks.rds"))
 
+# Offset the original grid, and compare the survival functions directly.
+times <- sort(c(10^seq(-10,log10(config$horizon),length.out=600),seq(.5/365.25,config$horizon,1/365.25)))
+audit <- imap_dfr(draws, function(bank, arm) {
+  values <- vapply(bank, function(b) {
+    pfs <- models[[paste0(arm,"_PFS")]]
+    os <- models[[paste0(arm,"_OS")]]
+    pfs$theta <- b[[1]]
+    os$theta <- b[[2]]
+    max(curve_survival(times,pfs) - curve_survival(times,os))
+  },numeric(1))
+  tibble(arm, checked = length(values), maximum_excess = max(values), failed = sum(values > 1e-10))
+})
+print(audit)
+stopifnot(all(audit$failed == 0))
+write_csv(audit, file.path(table_dir, "independent_ordering_check.csv"))
+
 message("2/5 Calculating deterministic outcomes and sensitivity scenarios")
 curves <- make_curves(models, parameters, inputs, config)
 base <- evaluate_model(parameters, models, inputs, config, curves)
@@ -2095,7 +2153,7 @@ saveRDS(
   file.path(result_dir, "run_inputs.rds")
 )
 
-message("3/5 Running 5000 accepted bootstrap PSA draws")
+message("3/5 Running 10000 accepted bootstrap PSA draws")
 # The constrained sampling rule is explicit from the outset. It is not an
 # unconstrained PSA followed by silently discarding incoherent outcomes.
 psa <- run_bootstrap_psa(parameters, models, inputs, config, uncertainty, table_dir, draws)

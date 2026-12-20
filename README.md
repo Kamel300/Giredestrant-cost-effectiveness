@@ -1,32 +1,30 @@
-# Giredestrant plus everolimus for ESR1-mutated advanced breast cancer
+# Maximum cost-effective price of giredestrant in the United States
 
-This repository contains a US payer analysis of the maximum cost-effective acquisition price of giredestrant. It compares giredestrant plus everolimus with standard endocrine therapy plus everolimus using the ESR1-mutated population of [evERA](https://doi.org/10.1056/NEJMoa2602457). The estimates are modeled price thresholds in 2026 US dollars. They do not represent an observed market price.
+This R project compares giredestrant plus everolimus with standard endocrine therapy plus everolimus in the ESR1-mutated subgroup of evERA. It estimates the maximum acquisition price per 28-day pack from a US payer perspective in 2026 dollars.
 
-## Reproduce the analysis
+## Run the model
 
-Download the repository and extract it before running the code. Open `Giredestrant.Rproj` or start R in the repository root. The study used R 4.6.1. In a clean project library, run the following commands to install the recorded dependencies and run the model.
+Use R 4.6.1 and the versions in renv.lock. In a fresh working copy, open Giredestrant.Rproj and restore the packages with renv::restore() after installing renv. Run the complete script from the project directory.
 
-```r
-install.packages("renv", repos = "https://cloud.r-project.org")
-renv::activate()
-# After R restarts, restore packages from the included lockfile.
-renv::restore(prompt = FALSE)
-source("analysis.R")
+```sh
+Rscript analysis.R
 ```
 
-If the required packages are already installed, run `Rscript analysis.R` from the project root. The script reconstructs survival, fits candidate distributions, checks that progression-free survival never exceeds overall survival, and runs 1,000 bootstrap samples per arm and 5,000 accepted probabilistic simulations. A full run can take considerable time.
+The script starts six workers by default. Set psa_workers to a smaller positive integer for machines with fewer cores. A full run reconstructs survival data, fits all candidate distributions, refits 1,000 bootstrap pairs per arm and generates 10,000 accepted economic simulations. The results directory is regenerated on each run.
 
-## Files
+## Reference analysis
 
-- `analysis.R` contains the model, input assumptions, sensitivity analyses and figure code.
-- `inputs/Model_inputs.xlsx` contains the digitized survival coordinates, numbers at risk and event counts. The script reads the OS, PFS, OS_risk, PFS_risk and Survival_totals sheets. Edit economic assumptions in the R script.
-- `payer_extract.csv` and `payer_prices.csv` document reimbursement inputs.
-- `renv.lock` records the R package versions.
+The lifetime horizon extends from age 60 to age 120. Age-specific mortality probabilities are from US National Center for Health Statistics life tables through age 99 and the US Social Security Administration 2023 period table for ages 100–119. The integration interval is one calendar month. Both costs and QALYs are discounted at 3% per year.
 
-The code creates `results/tables/` and `results/results/` locally. Start with `price_thresholds.csv`, `pack_price_decisions.csv` and `additional_scenarios.csv` in the tables directory. The reported 80% probability criterion is illustrative. Simulation probabilities are conditional on the selected survival families.
+Each arm uses the pair of parametric curves with the lowest summed marginal AIC subject to progression-free survival remaining at or below overall survival over the entire horizon. The independent ordering check evaluates all bootstrap pairs on an offset grid. The probabilistic results condition on the selected families and the fixed inputs. Smaller simulation counts are nested precision checks only.
 
-## Interpretation
+## Files and interpretation
 
-At $150,000 per quality-adjusted life-year, the base-case maximum price was $9,052 per 28-day pack. The price equalizing expected net monetary benefits was $8,672. The estimated ceiling fell to $2,086 when both groups were assigned the same overall survival. Overall survival was immature at the trial cutoff.
+- inputs/Model_inputs.xlsx supplies the digitized OS and PFS curves, risk sets and event totals. The other sheets document assumptions. Edit economic inputs and model settings in analysis.R.
+- payer_extract.csv and payer_prices.csv document the reimbursement calculations. No original patient-level trial records are distributed.
+- results/tables/pack_price_decisions.csv reports prices under different decision rules. The expected net benefit price divides mean available expenditure by mean discounted packs. For simulated ceilings multiply the unrounded daily percentiles in bootstrap_price_threshold_distribution.csv by 28.
+- results/tables/simulation_check.csv reports stability at the primary willingness-to-pay threshold of $150,000 per QALY. The 10,000-draw row is the primary analysis.
+- results/tables/scenarios_excluded.csv and survival_landmarks.csv report shorter horizons, alternative assumptions and residual survival. The suffix excluded means giredestrant acquisition is excluded from other costs to solve for its price algebraically. A negative ceiling means no nonnegative price meets the threshold.
+- results/results contains the figures and fitted model objects. Figure 1 displays the first 15 years for readability.
 
-Survival records are reconstructed from published aggregate evidence. The repository contains no original participant records. The analysis begins with the digitized coordinates. Added points preserve the Kaplan–Meier steps and provide no additional observations.
+Trial report [Mayer et al.](https://doi.org/10.1056/NEJMoa2602457). Mortality sources [NCHS](https://www.cdc.gov/nchs/data/nvsr/nvsr75/nvsr75-05.pdf) and [SSA](https://www.ssa.gov/oact/STATS/table4c6.html).
