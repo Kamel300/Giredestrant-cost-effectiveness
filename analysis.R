@@ -2168,6 +2168,93 @@ write_analysis_outputs(
 
 pricing_evidence(base, psa, models, parameters, inputs, config, curves)
 
+# Additional survival diagnostics and cost sensitivity analyses ---------------
+# Use saved full-precision outputs. No survival or economic draws are replaced.
+review_checks <- function(table_dir) {
+  read_result <- function(name) read.csv(file.path(table_dir, paste0(name, ".csv")))
+  save_result <- function(x, name) {
+    write.csv(x, file.path(table_dir, paste0(name, ".csv")), row.names = FALSE)
+  }
+
+  fits <- subset(read_result("candidate_fits"), startsWith(key, "ESR1m_"))
+  fits$n <- ifelse(grepl("GIRE", fits$key), 102, 105)
+  fits$k <- ifelse(fits$family == "exp", 1, ifelse(fits$family == "gengamma", 3, 2))
+  fits$aicc <- with(fits, aic + 2 * k * (k + 1) / (n - k - 1))
+  stopifnot(max(abs(with(fits, bic - aic - k * (log(n) - 2)))) < 1e-6)
+  save_result(fits, "marginal_criteria")
+
+  # Smooth Nelson-Aalen increments with a Gaussian kernel (SD 2 months).
+  # Mirror at time zero and compare with the same smoothing of monthly model hazards.
+  records <- subset(read_result("reconstructed_records"), population == "ESR1m")
+  states <- read_result("state_occupancy")
+  grid <- seq(0, 18, by = 0.25)
+  smooth_rate <- function(t, jumps) {
+    vapply(grid, function(x) {
+      sum(jumps * (dnorm(x - t, sd = 2) + dnorm(x + t, sd = 2))) * 12
+    }, numeric(1))
+  }
+  hazards <- medians <- list()
+  for (arm_id in c("GIRE", "SOC")) {
+    for (ep in c("PFS", "OS")) {
+      tag <- paste(arm_id, ep)
+      rx <- subset(records, arm == arm_id & endpoint == ep)
+      t <- sort(unique(rx$time[rx$status == 1])) * 12
+      y <- vapply(t, function(x) sum(rx$time * 12 >= x), numeric(1))
+      d <- vapply(t, function(x) sum(rx$time * 12 == x & rx$status == 1), numeric(1))
+      s <- subset(states, arm == arm_id)
+      prob <- if (ep == "PFS") s$pf else s$os
+      i <- which(prob <= 0.5)[1]
+      medians[[tag]] <- data.frame(
+        curve = tag, events = sum(d), km = t[which(cumprod(1 - d / y) <= 0.5)[1]],
+        fitted = approx(prob[c(i-1, i)], s$time[c(i-1, i)] * 12, xout = 0.5)$y
+      )
+      hazards[[tag]] <- data.frame(
+        curve = tag, month = grid, reconstructed = smooth_rate(t, d / y),
+        fitted = smooth_rate(0.5:35.5, -diff(log(prob[1:37])))
+      )
+    }
+  }
+  save_result(do.call(rbind, hazards), "hazard_diagnostics")
+  save_result(do.call(rbind, medians), "median_diagnostics")
+
+  # The same unit cost applies to both arms. Vary it once per paired draw.
+  # Gamma means equal the original rates. CVs are illustrative, not measured.
+  a <- read_result("psa_draws_excluded")
+  x <- subset(a, arm == "GIRE")
+  y <- subset(a, arm == "SOC")
+  stopifnot(nrow(x) == 10000, identical(x$draw, y$draw), !anyDuplicated(x$draw))
+  value <- 150000 * (x$qaly - y$qaly) - (x$cost - y$cost)
+  packs <- x$discounted_gire_days / 28
+  set.seed(20261220)
+  compare <- function(cv) {
+    multiplier <- function() {
+      if (cv == 0) return(1)
+      rgamma(length(packs), shape = 1 / cv^2, scale = cv^2)
+    }
+    net <- value - (multiplier() - 1) * (x$cost_subseq - y$cost_subseq) -
+      (multiplier() - 1) * (x$cost_terminal - y$cost_terminal)
+    price <- net / packs
+    p80 <- floor(sort(price, decreasing = TRUE)[8000])
+    stopifnot(mean(price >= p80) >= 0.8, mean(price >= p80 + 1) < 0.8)
+    data.frame(cv, median = median(price), low = unname(quantile(price, .025)),
+               high = unname(quantile(price, .975)), equal = mean(net) / mean(packs),
+               p80, probability_at_6293 = mean(price >= 6293))
+  }
+  save_result(do.call(rbind, lapply(c(0, .1, .2, .3), compare)), "shared_cost_psa")
+
+  # Reprice discounted months after progression, holding all other inputs fixed.
+  base <- read_result("deterministic_excluded")
+  inputs <- read_result("all_inputs")
+  rates <- inputs$value[startsWith(inputs$id, "cost_subsequent_")]
+  stopifnot(length(rates) == 2, rates[1] == rates[2], all(base$arm == c("GIRE","SOC")))
+  costs <- c(rates[1], 1.5 * rates[1], 7500, 10000)
+  remaining <- -150000 * diff(base$qaly) + diff(base$cost) +
+    (costs / rates[1] - 1) * diff(base$cost_subseq)
+  save_result(data.frame(monthly = costs, price = remaining * 28 / base$discounted_gire_days[1]),
+              "monthly_cost_scenarios")
+}
+review_checks(table_dir)
+
 message("5/5 Recording software and run information")
 writeLines(capture.output(sessionInfo()), file.path(result_dir, "sessionInfo.txt"))
 versions <- tibble(
